@@ -286,8 +286,22 @@ export function EncorePollarProvider({ children }: { children: React.ReactNode }
   const [config, setConfig] = useState<PollarClientConfig | null>(null);
   useEffect(() => {
     if (!apiKey) return;
-    const keyManager = new WebCryptoKeyManager(apiKey);
-    setConfig({ apiKey, keyManager, walletAdapters: solanaWalletStandardAdapters(), confirmation: "prompt" });
+    let active = true;
+    void (async () => {
+      try {
+        const { createSolanaClient } = await import("@metamask/connect-solana");
+        await createSolanaClient({
+          dapp: { name: "Encore", url: window.location.origin },
+          api: { supportedNetworks: { devnet: "https://api.devnet.solana.com" } },
+        });
+      } catch {
+        // Keep email/social Pollar sign-in available if the wallet bridge cannot initialize.
+      }
+      if (!active) return;
+      const keyManager = new WebCryptoKeyManager(apiKey);
+      setConfig({ apiKey, keyManager, walletAdapters: solanaWalletStandardAdapters(), confirmation: "prompt" });
+    })();
+    return () => { active = false; };
   }, [apiKey]);
   if (!config?.keyManager) return <EncoreAuthBridge pollar={null} keys={null}>{children}</EncoreAuthBridge>;
   return <PollarSdkProvider client={config}>

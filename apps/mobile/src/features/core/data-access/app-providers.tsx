@@ -9,6 +9,7 @@ import type { PropsWithChildren, ReactNode } from 'react'
 import { ClusterProvider, useAppCluster } from '@/features/cluster/data-access/cluster-provider'
 import { createClusterProps } from '@/features/cluster/data-access/create-cluster-props'
 import { ShellUiThemeStatusBar } from '@/features/shell/ui/shell-ui-theme-status-bar'
+import { WalletStandardProvider } from '@/features/wallet/data-access/wallet-standard-provider'
 
 const identity: AppIdentity = { name: 'Encore', uri: 'encore://mobile' }
 const queryClient = new QueryClient()
@@ -20,7 +21,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
       <HeroUINativeProvider config={{ devInfo: { stylingPrinciples: false } }}>
         <QueryClientProvider client={queryClient}>
           <ClusterProvider store={clusterConfig.store}>
-            <AppWalletProviders>{children}</AppWalletProviders>
+            <WalletStandardProvider><AppWalletProviders>{children}</AppWalletProviders></WalletStandardProvider>
           </ClusterProvider>
         </QueryClientProvider>
       </HeroUINativeProvider>

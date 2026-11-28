@@ -54,6 +54,7 @@ export function MusicTestForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
+  const [draftId, setDraftId] = useState<string | null>(null);
   const [review, setReview] = useState<{ audioHash: string; timestampsAvailable: boolean; lines: LyricReviewLine[] }>();
   const [approvedAt, setApprovedAt] = useState("");
   const [instruction, setInstruction] = useState("");
@@ -224,7 +225,7 @@ export function MusicTestForm() {
     try {
       const response = await fetch("/api/v1/studio/music-test", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Encore-Draft-Title": encodeURIComponent(title.trim()) },
         body: JSON.stringify({
           mode, prompt, mood, avoid, durationSeconds: arranged ? total : Number(duration),
           bpm: Number(bpm), key, scale,
@@ -237,6 +238,7 @@ export function MusicTestForm() {
         const body = await response.json().catch(() => null);
         throw new Error(body?.error ?? "Generation failed.");
       }
+      setDraftId(response.headers.get("X-Encore-Draft-Id"));
       if (response.headers.get("content-type")?.includes("multipart/form-data")) {
         const result = await response.formData();
         const audio = result.get("audio");
@@ -260,6 +262,7 @@ export function MusicTestForm() {
 
   const timeline = mode === "song" ? sections : [];
   return <main className={styles.studio}>
+    {draftId && <p role="status">Saved as a private draft. <a href={`/tracks/${draftId}`}>Open draft</a></p>}
     <header className={styles.header}>
       <strong>Encore / Studio</strong>
       <nav aria-label="Studio"><a href="#create">Create</a><a href="#arrangement">Arrangement</a><a href="#takes">Takes</a></nav>

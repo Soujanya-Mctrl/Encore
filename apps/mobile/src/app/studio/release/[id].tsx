@@ -19,6 +19,7 @@ export default function ReleaseDetail() {
   const [section, setSection] = useState<(typeof sections)[number]>('Overview')
   useEffect(() => {
     let active = true
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Resolves the empty state for this account/route pair.
     if (!account || !id) { setLoading(false); return }
     setLoading(true)
     void getStudioTrack(id, token).then((result) => {

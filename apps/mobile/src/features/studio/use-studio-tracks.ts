@@ -45,6 +45,8 @@ export function useStudioTracks() {
       setError(failure instanceof Error ? failure.message : 'Could not load releases')
     } finally { setLoading(false) }
   }, [account, token])
+  // Refresh is the async synchronization point for the active Encore account.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void refresh() }, [refresh])
   return { tracks, releases: tracks.map(toStudioRelease), loading, error, refresh, account, signIn }
 }

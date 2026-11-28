@@ -33,7 +33,7 @@ export interface Release {
   anchorSignature: string | null;
 }
 export interface CatalogRepositoryPort {
-  create(release: Release): Promise<void>;
+  create(release: Release, generationEvidence?: MusicGenerationEvidence): Promise<void>;
   get(id: string): Promise<Release | null>;
   mine(artistId: string): Promise<Release[]>;
   search(query: CatalogQuery): Promise<{ tracks: Release[]; total: number }>;
@@ -133,7 +133,7 @@ export class CatalogService {
     };
     await this.storage.put(path, bytes);
     try {
-      await this.repo.create(release);
+      await this.repo.create(release, generationEvidence);
     } catch (error) {
       // A lost DB response can follow a successful commit. Check the persisted
       // object before removing the upload. A concurrent finalize can win too.

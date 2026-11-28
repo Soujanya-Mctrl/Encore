@@ -1,15 +1,21 @@
 import { Link, usePathname } from "expo-router";
 import { createContext, useContext, useEffect, useRef, useState, type PropsWithChildren } from "react";
-import { Pressable, Text, View } from "react-native";
-import type { DiscoveryTrack } from "@encore/contracts";
+import { Platform, Pressable, Text, View } from "react-native";
 import { encoreColors as c } from "@/features/encore/ui/tokens";
-import { previewSource } from "./api";
+import { previewSource, readTrack } from "./api";
+import { isSample, type PlayableTrack } from "./samples";
+import { readSavedTrackIds, writeSavedTrackIds } from './saved-storage'
+import { listeningSamples } from './samples'
+
+/* eslint-disable react-hooks/set-state-in-effect -- Player state is synchronized from native audio events. */
 
 // Safely check for native module existence before attempting to require expo-audio
 function getAudioModule(): typeof import("expo-audio") | null {
   try {
     const modules = (globalThis as any)?.expo?.modules;
     if (modules?.ExpoAudio) {
+      // Expo's native module loader must stay lazy on web.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       return require("expo-audio");
     }
   } catch {
@@ -21,7 +27,8 @@ function getAudioModule(): typeof import("expo-audio") | null {
 const expoAudioModule = getAudioModule();
 
 type PlayerState = {
-  track: DiscoveryTrack | null;
+  track: PlayableTrack | null;
+  saved: PlayableTrack[];
   pending: boolean;
   error: string;
   playing: boolean;
@@ -29,7 +36,13 @@ type PlayerState = {
   duration: number;
   hasNext: boolean;
   hasPrevious: boolean;
-  select: (track: DiscoveryTrack, queue?: DiscoveryTrack[]) => void;
+  shuffle: boolean;
+  repeat: 'off' | 'all' | 'one';
+  isSaved: (track: PlayableTrack) => boolean;
+  toggleSaved: (track: PlayableTrack) => void;
+  toggleShuffle: () => void;
+  cycleRepeat: () => void;
+  select: (track: PlayableTrack, queue?: PlayableTrack[]) => void;
   toggle: () => void;
   seek: (seconds: number) => void;
   move: (offset: number) => void;
@@ -41,8 +54,11 @@ function NativeMusicProvider({ children }: PropsWithChildren) {
   const { useAudioPlayer, useAudioPlayerStatus } = expoAudioModule!;
   const player = useAudioPlayer(null, { updateInterval: 250 });
   const status = useAudioPlayerStatus(player);
-  const [track, setTrack] = useState<DiscoveryTrack | null>(null);
-  const [queue, setQueue] = useState<DiscoveryTrack[]>([]);
+  const [track, setTrack] = useState<PlayableTrack | null>(null);
+  const [queue, setQueue] = useState<PlayableTrack[]>([]);
+  const [saved, setSaved] = useState<PlayableTrack[]>([]);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off');
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
@@ -50,8 +66,20 @@ function NativeMusicProvider({ children }: PropsWithChildren) {
   const seekAfterLoad = useRef(0);
   const finishHandled = useRef(false);
   const activeIndex = queue.findIndex((entry) => entry.id === track?.id);
+  useEffect(() => {
+    let active = true
+    void readSavedTrackIds().then(async (ids) => {
+      const restored = await Promise.all(ids.map(async (id) => {
+        const sample = listeningSamples.find((entry) => entry.id === id)
+        if (sample) return sample
+        try { return (await readTrack(id)).track } catch { return null }
+      }))
+      if (active) setSaved(restored.filter((entry): entry is PlayableTrack => Boolean(entry)))
+    })
+    return () => { active = false }
+  }, [])
 
-  async function load(next: DiscoveryTrack, position = 0, startPlaying = true) {
+  async function load(next: PlayableTrack, position = 0, startPlaying = true) {
     const request = ++generation.current;
     setTrack(next);
     setPending(true);
@@ -64,7 +92,7 @@ function NativeMusicProvider({ children }: PropsWithChildren) {
     }
     expiry.current = 0;
     try {
-      const source = await previewSource(next.id);
+      const source = isSample(next) ? { url: next.audio, expiresAt: '2999-01-01T00:00:00.000Z' } : await previewSource(next.id);
       if (request !== generation.current) return;
       expiry.current = Date.parse(source.expiresAt);
       seekAfterLoad.current = position;
@@ -91,12 +119,16 @@ function NativeMusicProvider({ children }: PropsWithChildren) {
     if (status.playing) finishHandled.current = false;
     if (!status.didJustFinish || finishHandled.current) return;
     finishHandled.current = true;
-    const next = queue[activeIndex + 1];
-    if (next) void load(next);
-  }, [status.playing, status.didJustFinish, activeIndex, queue]);
+    const next = queue[activeIndex + 1] ?? (repeat === 'all' ? queue[0] : null);
+    if (repeat === 'one' && track) void load(track);
+    else if (next) void load(next);
+  // `load` is a render-local helper; the event dependencies identify when its inputs change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.playing, status.didJustFinish, activeIndex, queue, repeat, track]);
 
   useEffect(() => {
     if (status.playbackState === "error" && track) {
+      // Reflect an error emitted by the native audio player.
       setError("Playback failed. Press Play to refresh the preview.");
     }
   }, [status.playbackState, track]);
@@ -105,6 +137,7 @@ function NativeMusicProvider({ children }: PropsWithChildren) {
     <Music.Provider
       value={{
         track,
+        saved,
         pending,
         error,
         playing: status.playing,
@@ -112,9 +145,23 @@ function NativeMusicProvider({ children }: PropsWithChildren) {
         duration: status.duration,
         hasNext: activeIndex >= 0 && activeIndex + 1 < queue.length,
         hasPrevious: activeIndex > 0,
+        shuffle,
+        repeat,
+        isSaved: (selected) => saved.some((entry) => entry.id === selected.id),
+        toggleSaved: (selected) => setSaved((current) => {
+          const next = current.some((entry) => entry.id === selected.id) ? current.filter((entry) => entry.id !== selected.id) : [selected, ...current]
+          void writeSavedTrackIds(next.map((entry) => entry.id))
+          return next
+        }),
+        toggleShuffle: () => setShuffle((current) => {
+          const nextShuffle = !current
+          if (nextShuffle && track) setQueue((items) => [track, ...items.filter((item) => item.id !== track.id).sort(() => Math.random() - 0.5)])
+          return nextShuffle
+        }),
+        cycleRepeat: () => setRepeat((current) => current === 'off' ? 'all' : current === 'all' ? 'one' : 'off'),
         select: (selected, context = [selected]) => {
           if (selected.id === track?.id && status.playing) return;
-          setQueue(context.filter((item) => item.rights.preview));
+          setQueue(context.filter((item) => isSample(item) || item.rights.preview));
           void load(selected);
         },
         toggle: () => {
@@ -144,32 +191,114 @@ function NativeMusicProvider({ children }: PropsWithChildren) {
 }
 
 function FallbackMusicProvider({ children }: PropsWithChildren) {
-  const [track, setTrack] = useState<DiscoveryTrack | null>(null);
-  const [queue, setQueue] = useState<DiscoveryTrack[]>([]);
+  const [track, setTrack] = useState<PlayableTrack | null>(null);
+  const [queue, setQueue] = useState<PlayableTrack[]>([]);
+  const [saved, setSaved] = useState<PlayableTrack[]>([]);
   const [playing, setPlaying] = useState(false);
+  const [position, setPosition] = useState(0);
+  const [duration, setDuration] = useState(24);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState<'off' | 'all' | 'one'>('off');
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const onEnded = useRef<() => void>(() => {});
   const activeIndex = queue.findIndex((entry) => entry.id === track?.id);
+  useEffect(() => {
+    let active = true
+    void readSavedTrackIds().then(async (ids) => {
+      const restored = await Promise.all(ids.map(async (id) => {
+        const sample = listeningSamples.find((entry) => entry.id === id)
+        if (sample) return sample
+        try { return (await readTrack(id)).track } catch { return null }
+      }))
+      if (active) setSaved(restored.filter((entry): entry is PlayableTrack => Boolean(entry)))
+    })
+    return () => { active = false }
+  }, [])
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof Audio === "undefined") return;
+    const element = new Audio();
+    audio.current = element;
+    const sync = () => { setPosition(element.currentTime || 0); setDuration(element.duration || 24); };
+    const ended = () => onEnded.current();
+    element.addEventListener("timeupdate", sync);
+    element.addEventListener("durationchange", sync);
+    element.addEventListener("ended", ended);
+    element.addEventListener("error", () => setError("Playback failed. Press Play to retry."));
+    return () => { element.pause(); element.removeEventListener("timeupdate", sync); element.removeEventListener("durationchange", sync); element.removeEventListener("ended", ended); audio.current = null; };
+  }, []);
+
+  useEffect(() => {
+    onEnded.current = () => {
+      const next = queue[activeIndex + 1] ?? (repeat === 'all' ? queue[0] : null);
+      if (repeat === 'one' && track) void play(track);
+      else if (next) { setTrack(next); setPosition(0); void play(next); }
+      else { setPlaying(false); setPosition(0); }
+    }
+  }, [activeIndex, queue, repeat, track]);
+
+  async function play(selected: PlayableTrack) {
+    if (Platform.OS !== "web" || !audio.current) { setPlaying(true); return; }
+    setPending(true); setError("");
+    try {
+      const source = isSample(selected) ? selected.webAudioUrl : (await previewSource(selected.id)).url;
+      const uri = source;
+      if (audio.current.src !== uri) audio.current.src = uri;
+      await audio.current.play();
+      setPlaying(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not play this preview.");
+      setPlaying(false);
+    } finally { setPending(false); }
+  }
 
   return (
     <Music.Provider
       value={{
         track,
-        pending: false,
-        error: "",
+        saved,
+        pending,
+        error,
         playing,
-        position: 0,
-        duration: 30,
+        position,
+        duration,
         hasNext: activeIndex >= 0 && activeIndex + 1 < queue.length,
         hasPrevious: activeIndex > 0,
+        shuffle,
+        repeat,
+        isSaved: (selected) => saved.some((entry) => entry.id === selected.id),
+        toggleSaved: (selected) => setSaved((current) => {
+          const next = current.some((entry) => entry.id === selected.id) ? current.filter((entry) => entry.id !== selected.id) : [selected, ...current]
+          void writeSavedTrackIds(next.map((entry) => entry.id))
+          return next
+        }),
+        toggleShuffle: () => setShuffle((current) => {
+          const nextShuffle = !current
+          if (nextShuffle && track) setQueue((items) => [track, ...items.filter((item) => item.id !== track.id).sort(() => Math.random() - 0.5)])
+          return nextShuffle
+        }),
+        cycleRepeat: () => setRepeat((current) => current === 'off' ? 'all' : current === 'all' ? 'one' : 'off'),
         select: (selected, context = [selected]) => {
           setTrack(selected);
-          setQueue(context);
-          setPlaying(true);
+          setQueue(context.filter((item) => isSample(item) || item.rights.preview));
+          setPosition(0);
+          void play(selected);
         },
-        toggle: () => setPlaying((prev) => !prev),
-        seek: () => {},
+        toggle: () => {
+          if (!track || pending) return;
+          if (Platform.OS === "web" && audio.current) {
+            if (playing) { audio.current.pause(); setPlaying(false); }
+            else void play(track);
+          } else setPlaying((prev) => !prev);
+        },
+        seek: (seconds) => {
+          if (Platform.OS === "web" && audio.current) audio.current.currentTime = Math.max(0, Math.min(duration, seconds));
+          setPosition(Math.max(0, Math.min(duration, seconds)));
+        },
         move: (offset) => {
           const next = queue[activeIndex + offset];
-          if (next) setTrack(next);
+          if (next) { setTrack(next); setPosition(0); void play(next); }
         },
       }}
     >
@@ -207,11 +336,12 @@ export function MiniPlayer() {
         borderColor: c.border,
       }}
     >
-      <Link href={`/player/${track.id}`} style={{ color: c.ink, flex: 1, fontWeight: "700" }}>
-        {track.title} · {track.artistName}
+      <Link href={`/player/${track.id}`} style={{ flex: 1, justifyContent: 'center' }}>
+        <Text numberOfLines={1} style={{ color: c.ink, fontWeight: "700" }}>{track.title}</Text>
+        <Text numberOfLines={1} style={{ color: c.muted, fontSize: 12 }}>{track.artistName}</Text>
       </Link>
-      <Pressable accessibilityRole="button" onPress={toggle} disabled={pending}>
-        <Text style={{ color: c.berry, padding: 8 }}>{pending ? "Loading…" : playing ? "Pause" : "Play"}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={playing ? "Pause" : "Play"} onPress={toggle} disabled={pending} style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ color: c.berry, fontSize: 18 }}>{pending ? "…" : playing ? "Ⅱ" : "▶"}</Text>
       </Pressable>
     </View>
   );
