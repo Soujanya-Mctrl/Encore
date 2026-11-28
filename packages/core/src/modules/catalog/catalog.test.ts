@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import type { MusicGenerationEvidence } from "@encore/contracts";
 import {
   CatalogService,
   type CatalogRepositoryPort,
@@ -60,6 +61,33 @@ describe("Registry use cases", () => {
     });
     expect(r.anchorSignature).toBeNull();
   });
+  it("binds provider evidence to the exact audio and persists it with the private draft", async () => {
+    const { service, repo, storage } = setup();
+    const evidence: MusicGenerationEvidence = {
+      version: 1,
+      provider: "elevenlabs",
+      model: "music_v2_5",
+      generationId: "8282b04f-7a11-42e3-97c2-fcf180231bc3",
+      generatedAt: "2026-11-28T00:00:00Z",
+      audioHash: "b".repeat(64),
+    };
+    const bytes = new Uint8Array([1]);
+    await expect(service.upload("artist", input, bytes, evidence.generationId, {
+      ...evidence, audioHash: "c".repeat(64),
+    })).rejects.toThrow("Generated audio does not match its evidence");
+    expect(storage.put).not.toHaveBeenCalled();
+
+    const draft = await service.upload("artist", input, bytes, evidence.generationId, evidence);
+    expect(draft.status).toBe("draft");
+    expect(draft.manifest).toMatchObject({
+      originCategory: "AI_GENERATED",
+      evidenceStatus: "CORROBORATED",
+      generationEvidenceHash: "a".repeat(64),
+    });
+    expect(repo.create).toHaveBeenCalledWith(draft, evidence);
+    expect(draft.manifest).not.toHaveProperty("providerReference");
+  });
+
   it("cleans up only the uploaded object if persistence fails", async () => {
     const s = setup();
     vi.mocked(s.repo.create).mockRejectedValueOnce(new Error("DB down"));

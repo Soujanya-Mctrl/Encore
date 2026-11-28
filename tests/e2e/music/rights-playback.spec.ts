@@ -69,7 +69,20 @@ test("private rights review gates catalog playback and version-bound licensing",
     } });
     expect(publish.ok()).toBe(true);
 
-    const result = await page.request.get(`/api/v1/tracks?q=${encodeURIComponent(title)}&origin=HUMAN_CREATED&evidence=UNVERIFIED`);
+    const voiceTool = (tool: string, input: Record<string, unknown>) => buyer.post("/api/v1/voice/tools", { data: { tool, input } });
+    const voiceSearch = await voiceTool("search_tracks", { q: title });
+    expect(voiceSearch.status()).toBe(200);
+    expect((await voiceSearch.json()).tracks[0]).toMatchObject({ id: track.id, title, origin: "HUMAN_CREATED" });
+    const voicePassport = await voiceTool("get_passport", { trackId: track.id });
+    expect(voicePassport.status()).toBe(200);
+    expect(await voicePassport.json()).toMatchObject({ trackId: track.id, version: 1, previewAllowed: true });
+    const voiceProposal = await voiceTool("propose_support_intent", { trackId: track.id, amountSmallestUnits: "1000000" });
+    expect(voiceProposal.status()).toBe(200);
+    expect(await voiceProposal.json()).toEqual({
+      title, trackId: track.id, expectedVersion: 1, expectedManifestHash: track.manifestHash, amountSmallestUnits: "1000000",
+    });
+
+    const result = await page.request.get(`/api/v1/tracks?q=${encodeURIComponent(title)}&origin=HUMAN_CREATED&evidence=SELF_DECLARED`);
     expect(result.status()).toBe(200);
     const discovery = await result.json();
     expect(discovery.tracks[0].rights).toEqual({ preview: true, licenseUses: ["film"], externalUrl: null });

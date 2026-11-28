@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MusicGenerationInputSchema } from "@encore/contracts";
-import { ElevenLabsMusic } from "@encore/infrastructure";
+import { ElevenLabsMusic } from "@encore/infrastructure/elevenlabs-music";
 import { isLocalMusicTest } from "@/server/music-test-access";
 
 const requestSchema = z.object({

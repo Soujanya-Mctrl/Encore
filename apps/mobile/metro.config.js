@@ -10,8 +10,14 @@ config.resolver.blockList = [
   /[/\\]\._[^/\\]+$/,
 ]
 const contractsSource = path.resolve(__dirname, '../../packages/contracts/src') + path.sep
+const metamaskUiLoaderStub = path.resolve(__dirname, 'src/features/wallet/data-access/metamask-ui-loader.web.ts')
 const resolveRequest = config.resolver.resolveRequest
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  // The injected MetaMask extension path does not use the SDK's QR install modal.
+  // Stencil's dynamic bundle loader is unsupported by Expo Metro, so omit only that optional web UI.
+  if (platform === 'web' && moduleName === '@metamask/multichain-ui/loader') {
+    return { type: 'sourceFile', filePath: metamaskUiLoaderStub }
+  }
   const fromContracts = context.originModulePath.startsWith(contractsSource)
   const sourceName = fromContracts && moduleName.startsWith('.') && moduleName.endsWith('.js')
     ? moduleName.slice(0, -3)

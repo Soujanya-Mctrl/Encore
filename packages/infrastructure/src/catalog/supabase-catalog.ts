@@ -6,7 +6,7 @@ import {
   type Release,
   type ReleaseState,
 } from "@encore/core";
-import type { CatalogQuery, MusicPassportManifest, ReleaseInput } from "@encore/contracts";
+import type { CatalogQuery, MusicGenerationEvidence, MusicPassportManifest, ReleaseInput } from "@encore/contracts";
 export class SupabaseCatalogRepository implements CatalogRepositoryPort {
   private db: SupabaseClient;
   constructor(url: string, key: string) {
@@ -17,10 +17,10 @@ export class SupabaseCatalogRepository implements CatalogRepositoryPort {
   private check(error: unknown) {
     if (error) throw new CatalogError("Catalog storage operation failed", 503);
   }
-  async create(r: Release) {
-    const { error } = await this.db.rpc("encore_create_release", {
-      release: r,
-    });
+  async create(release: Release, evidence?: MusicGenerationEvidence) {
+    const { error } = evidence
+      ? await this.db.rpc("encore_create_generated_release", { release, evidence })
+      : await this.db.rpc("encore_create_release", { release });
     this.check(error);
   }
   async get(id: string) {
